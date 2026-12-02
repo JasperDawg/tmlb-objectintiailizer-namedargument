@@ -527,12 +527,17 @@ internal sealed class EffectGenerator : IAssetGenerator
         var shader = ReserveName("effect", usedNames);
         var passName = ReserveName("pass", usedNames);
         var pass = ReserveName("selectedPass", usedNames);
+        var method = NameSanitizer.ToValidIdentifier(assetName) == "Apply" ? "ApplyFirstPass" : "Apply";
+        if (arguments.Count > 0)
+        {
+            AppendInitializerApply(sb, indent, method, passName, arguments, usedNames);
+        }
+
+        sb.AppendLine($"{indent}private static readonly Parameters {values} = new();");
+        sb.AppendLine();
         var signature = string.Join(", ", arguments
             .Select(a => $"{a.Type.TrimEnd('?')}? @{a.Name} = null")
             .Append($"string? {passName} = null"));
-        var method = NameSanitizer.ToValidIdentifier(assetName) == "Apply" ? "ApplyFirstPass" : "Apply";
-        sb.AppendLine($"{indent}private static readonly Parameters {values} = new();");
-        sb.AppendLine();
         sb.AppendLine($"{indent}public static void {method}({signature})");
         sb.AppendLine($"{indent}{{");
         sb.AppendLine($"{indent}    var {shader} = {lazy}.Value.Value;");
@@ -553,6 +558,42 @@ internal sealed class EffectGenerator : IAssetGenerator
         sb.AppendLine($"{indent}    {values}.Apply({shader}.Parameters, {pass}.Name ?? string.Empty{supplied});");
         sb.AppendLine($"{indent}    {pass}.Apply();");
         sb.AppendLine($"{indent}}}");
+        sb.AppendLine();
+    }
+
+    private static void AppendInitializerApply(
+        StringBuilder sb,
+        string indent,
+        string method,
+        string passName,
+        List<(string Name, string Type)> arguments,
+        HashSet<string> usedNames
+    )
+    {
+        var optionsType = ReserveName("ApplyOptions", usedNames);
+        var options = ReserveName("options", usedNames);
+        var passProperty = ReserveName("Pass", usedNames);
+        sb.AppendLine($"{indent}public readonly struct {optionsType}");
+        sb.AppendLine($"{indent}{{");
+        var forwarded = new List<string>();
+        foreach (var (name, paramType) in arguments)
+        {
+            var (optionType, unwrap) = paramType switch
+            {
+                "Microsoft.Xna.Framework.Vector3" => ("HlslFloat3", "?.Value"),
+                "Microsoft.Xna.Framework.Vector4" => ("HlslFloat4", "?.Value"),
+                _ => (paramType, ""),
+            };
+            sb.AppendLine($"{indent}    public {optionType.TrimEnd('?')}? @{name} {{ get; init; }}");
+            forwarded.Add($"@{name}: {options}.@{name}{unwrap}");
+        }
+        sb.AppendLine($"{indent}    public string? {passProperty} {{ get; init; }}");
+        sb.AppendLine($"{indent}}}");
+        sb.AppendLine();
+
+        forwarded.Add($"{passName}: {options}.{passProperty}");
+        sb.AppendLine($"{indent}public static void {method}({optionsType} {options})");
+        sb.AppendLine($"{indent}    => {method}({string.Join(", ", forwarded)});");
         sb.AppendLine();
     }
 

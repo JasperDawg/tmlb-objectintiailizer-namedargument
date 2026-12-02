@@ -37,6 +37,7 @@ public sealed class EffectTypesGenerator : IIncrementalGenerator
             $$"""
               #nullable enable
 
+              using Microsoft.Xna.Framework;
               using Microsoft.Xna.Framework.Graphics;
               using ReLogic.Content;
               using Terraria.Graphics.Shaders;
@@ -71,6 +72,20 @@ public sealed class EffectTypesGenerator : IIncrementalGenerator
 
               [global::System.Runtime.CompilerServices.CompilerGeneratedAttribute]
               internal readonly partial struct HlslString;
+
+              [global::System.Runtime.CompilerServices.CompilerGeneratedAttribute]
+              internal readonly record struct HlslFloat3(Vector3 Value)
+              {
+                  public static implicit operator HlslFloat3(Vector3 value) => new(value);
+                  public static implicit operator HlslFloat3(Color value) => new(value.ToVector3());
+              }
+
+              [global::System.Runtime.CompilerServices.CompilerGeneratedAttribute]
+              internal readonly record struct HlslFloat4(Vector4 Value)
+              {
+                  public static implicit operator HlslFloat4(Vector4 value) => new(value);
+                  public static implicit operator HlslFloat4(Color value) => new(value.ToVector4());
+              }
 
               [global::System.Runtime.CompilerServices.CompilerGeneratedAttribute]
               [global::System.AttributeUsage(global::System.AttributeTargets.Property, Inherited = true, AllowMultiple = false)]
