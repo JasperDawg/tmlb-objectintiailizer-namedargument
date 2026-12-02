@@ -253,6 +253,9 @@ internal sealed class EffectGenerator : IAssetGenerator
 
         var samplersWithRegisters = new HashSet<string>();
         var texturesWithRegisters = new HashSet<string>();
+        var arguments = new List<(string Name, string Type)>();
+        var usedNames = new HashSet<string>(effect.Parameters.Select(p => p.Value.Name!));
+        var flags = new Dictionary<string, string>();
 
         foreach (var param in effect.Parameters)
         {
@@ -283,8 +286,16 @@ internal sealed class EffectGenerator : IAssetGenerator
                 texturesWithRegisters.Add(param.Value.Name!);
             }
 
+            if (parameterDef.Errors.Count == 0 && parameterDef.Warnings.Count == 0 &&
+                !param.Annotations.Any(IsExpressionAnnotation))
+            {
+                var name = param.Value.Name!;
+                arguments.Add((name, typeToUse));
+                flags.Add(name, ReserveName("set_" + name, usedNames));
+            }
+
             sb.AppendLine($"{indent}    [OriginalHlslType(\"{parameterDef.RealType}\")]");
-            sb.AppendLine($"{indent}    public {typeToUse} {param.Value.Name} {{ get; set; }}");
+            sb.AppendLine($"{indent}    public {typeToUse} @{param.Value.Name} {{ get; set; }}");
             sb.AppendLine();
         }
 
@@ -292,11 +303,8 @@ internal sealed class EffectGenerator : IAssetGenerator
         sb.AppendLine($"{indent}    private static readonly global::System.Collections.Generic.Dictionary<string, global::System.Collections.Generic.Dictionary<string, int>> register_map = new()");
         sb.AppendLine($"{indent}    {{");
 
-        // should always be 1 but whatever
-        if (effect.Techniques.Length > 0)
+        foreach (var technique in effect.Techniques)
         {
-            var technique = effect.Techniques[0];
-
             var registersPerPass = new Dictionary<string, Dictionary<string, int>>();
 
             foreach (var pass in technique.Passes)
@@ -373,7 +381,18 @@ internal sealed class EffectGenerator : IAssetGenerator
         sb.AppendLine($"{indent}    }};");
         sb.AppendLine();
 
-        sb.AppendLine($"{indent}    public void Apply(Microsoft.Xna.Framework.Graphics.EffectParameterCollection parameters, string passName)");
+        const string bindingParameters = "Microsoft.Xna.Framework.Graphics.EffectParameterCollection parameters, string passName";
+        sb.AppendLine($"{indent}    public void Apply({bindingParameters})");
+        if (arguments.Count > 0)
+        {
+            var allArguments = string.Join(", ", arguments.Select(a => $"{flags[a.Name]}: true"));
+            sb.AppendLine($"{indent}        => Apply(parameters, passName, {allArguments});");
+            sb.AppendLine();
+
+            var flagParameters = string.Join(", ", arguments.Select(a => $"bool {flags[a.Name]}"));
+            sb.AppendLine($"{indent}    internal void Apply({bindingParameters}, {flagParameters})");
+        }
+
         sb.AppendLine($"{indent}    {{");
         foreach (var param in effect.Parameters)
         {
@@ -382,7 +401,7 @@ internal sealed class EffectGenerator : IAssetGenerator
             {
                 var value = annotation.Value;
 
-                if (!(value.Name?.Equals("csharpExpression", StringComparison.InvariantCultureIgnoreCase) ?? false))
+                if (!IsExpressionAnnotation(annotation))
                 {
                     continue;
                 }
@@ -422,19 +441,24 @@ internal sealed class EffectGenerator : IAssetGenerator
                 continue;
             }
 
+            if (flags.TryGetValue(param.Value.Name!, out var flag))
+            {
+                sb.AppendLine($"{indent}        if ({flag})");
+            }
+
             if (samplersWithRegisters.Contains(param.Value.Name!))
             {
                 sb.AppendLine($"{indent}        {{");
                 sb.AppendLine($"{indent}            if (register_map.TryGetValue(passName, out var passRegisters) && passRegisters.TryGetValue(\"{param.Value.Name}\", out var register))");
                 sb.AppendLine($"{indent}            {{");
-                sb.AppendLine($"{indent}                if ({param.Value.Name}.Texture is not null)");
+                sb.AppendLine($"{indent}                if (this.@{param.Value.Name}.Texture is not null)");
                 sb.AppendLine($"{indent}                {{");
-                sb.AppendLine($"{indent}                    global::Terraria.Main.graphics.GraphicsDevice.Textures[register] = {param.Value.Name}.Texture;");
+                sb.AppendLine($"{indent}                    global::Terraria.Main.graphics.GraphicsDevice.Textures[register] = this.@{param.Value.Name}.Texture;");
                 sb.AppendLine($"{indent}                }}");
                 sb.AppendLine();
-                sb.AppendLine($"{indent}                if ({param.Value.Name}.Sampler is not null)");
+                sb.AppendLine($"{indent}                if (this.@{param.Value.Name}.Sampler is not null)");
                 sb.AppendLine($"{indent}                {{");
-                sb.AppendLine($"{indent}                    global::Terraria.Main.graphics.GraphicsDevice.SamplerStates[register] = {param.Value.Name}.Sampler;");
+                sb.AppendLine($"{indent}                    global::Terraria.Main.graphics.GraphicsDevice.SamplerStates[register] = this.@{param.Value.Name}.Sampler;");
                 sb.AppendLine($"{indent}                }}");
                 sb.AppendLine($"{indent}            }}");
                 sb.AppendLine($"{indent}        }}");
@@ -444,17 +468,19 @@ internal sealed class EffectGenerator : IAssetGenerator
                 sb.AppendLine($"{indent}        {{");
                 sb.AppendLine($"{indent}            if (register_map.TryGetValue(passName, out var passRegisters) && passRegisters.TryGetValue(\"{param.Value.Name}\", out var register))");
                 sb.AppendLine($"{indent}            {{");
-                sb.AppendLine($"{indent}                global::Terraria.Main.graphics.GraphicsDevice.Textures[register] = {param.Value.Name};");
+                sb.AppendLine($"{indent}                global::Terraria.Main.graphics.GraphicsDevice.Textures[register] = this.@{param.Value.Name};");
                 sb.AppendLine($"{indent}            }}");
                 sb.AppendLine($"{indent}            else");
                 sb.AppendLine($"{indent}            {{");
-                sb.AppendLine($"{indent}                parameters[\"{param.Value.Name}\"]?.SetValue({param.Value.Name});");
+                sb.AppendLine($"{indent}                parameters[\"{param.Value.Name}\"]?.SetValue(this.@{param.Value.Name});");
                 sb.AppendLine($"{indent}            }}");
                 sb.AppendLine($"{indent}        }}");
             }
             else
             {
-                sb.AppendLine($"{indent}        parameters[\"{param.Value.Name}\"]?.SetValue({param.Value.Name});");
+                sb.AppendLine($"{indent}        {{");
+                sb.AppendLine($"{indent}            parameters[\"{param.Value.Name}\"]?.SetValue(this.@{param.Value.Name});");
+                sb.AppendLine($"{indent}        }}");
             }
         }
 
@@ -464,10 +490,17 @@ internal sealed class EffectGenerator : IAssetGenerator
         sb.AppendLine();
         sb.AppendLine($"{indent}public const string KEY = \"{assemblyName}/{Path.ChangeExtension(asset.Path.RelativeOrFullPath.Replace('\\', '/'), null)}\";");
         sb.AppendLine();
-        sb.AppendLine($"{indent}public static ReLogic.Content.Asset<{type}> Asset => lazy.Value;");
+        usedNames.Add(NameSanitizer.ToValidIdentifier(asset.Name));
+        var lazy = ReserveName("lazy", usedNames);
+        sb.AppendLine($"{indent}public static ReLogic.Content.Asset<{type}> Asset => {lazy}.Value;");
         sb.AppendLine();
-        sb.AppendLine($"{indent}private static readonly System.Lazy<ReLogic.Content.Asset<{type}>> lazy = new(() => Terraria.ModLoader.ModContent.Request<{type}>(KEY, ReLogic.Content.AssetRequestMode.ImmediateLoad));");
+        sb.AppendLine($"{indent}private static readonly System.Lazy<ReLogic.Content.Asset<{type}>> {lazy} = new(() => Terraria.ModLoader.ModContent.Request<{type}>(KEY, ReLogic.Content.AssetRequestMode.ImmediateLoad));");
         sb.AppendLine();
+
+        if (effect.Techniques.Any(technique => technique.Passes.Length > 0))
+        {
+            AppendAssetApply(sb, indent, asset.Name, lazy, arguments, flags, usedNames);
+        }
 
         foreach (var passes in effect.Techniques.SelectMany(x => x.Passes))
         {
@@ -478,6 +511,64 @@ internal sealed class EffectGenerator : IAssetGenerator
         }
 
         return sb.ToString().TrimEnd();
+    }
+
+    private static void AppendAssetApply(
+        StringBuilder sb,
+        string indent,
+        string assetName,
+        string lazy,
+        List<(string Name, string Type)> arguments,
+        Dictionary<string, string> flags,
+        HashSet<string> usedNames
+    )
+    {
+        var values = ReserveName("applyParameters", usedNames);
+        var shader = ReserveName("effect", usedNames);
+        var passName = ReserveName("pass", usedNames);
+        var pass = ReserveName("selectedPass", usedNames);
+        var signature = string.Join(", ", arguments
+            .Select(a => $"{a.Type.TrimEnd('?')}? @{a.Name} = null")
+            .Append($"string? {passName} = null"));
+        var method = NameSanitizer.ToValidIdentifier(assetName) == "Apply" ? "ApplyFirstPass" : "Apply";
+        sb.AppendLine($"{indent}private static readonly Parameters {values} = new();");
+        sb.AppendLine();
+        sb.AppendLine($"{indent}public static void {method}({signature})");
+        sb.AppendLine($"{indent}{{");
+        sb.AppendLine($"{indent}    var {shader} = {lazy}.Value.Value;");
+        sb.AppendLine($"{indent}    var {pass} = {passName} is null");
+        sb.AppendLine($"{indent}        ? {shader}.CurrentTechnique.Passes[0]");
+        sb.AppendLine($"{indent}        : {shader}.CurrentTechnique.Passes[{passName}] ?? throw new global::System.ArgumentException($\"Unknown shader pass '{{{passName}}}'.\", nameof({passName}));");
+
+        foreach (var (name, paramType) in arguments)
+        {
+            var value = paramType.EndsWith("?") ? $"@{name}" : $"@{name}.Value";
+            sb.AppendLine($"{indent}    if (@{name} is not null)");
+            sb.AppendLine($"{indent}    {{");
+            sb.AppendLine($"{indent}        {values}.@{name} = {value};");
+            sb.AppendLine($"{indent}    }}");
+        }
+
+        var supplied = string.Concat(arguments.Select(a => $", {flags[a.Name]}: @{a.Name} is not null"));
+        sb.AppendLine($"{indent}    {values}.Apply({shader}.Parameters, {pass}.Name ?? string.Empty{supplied});");
+        sb.AppendLine($"{indent}    {pass}.Apply();");
+        sb.AppendLine($"{indent}}}");
+        sb.AppendLine();
+    }
+
+    private static bool IsExpressionAnnotation(EffectAnnotation annotation)
+    {
+        return string.Equals(annotation.Value.Name, "csharpExpression", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ReserveName(string name, HashSet<string> usedNames)
+    {
+        while (!usedNames.Add(name))
+        {
+            name += "_";
+        }
+
+        return name;
     }
 
     private static ShaderParameterDefinition GetShaderParameterDefinition(SymbolTypeInfo typeInfo)
