@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using GoldMeridian.PaintLabel;
 using GoldMeridian.PaintLabel.IO;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Tomat.TML.Build.Analyzers.SourceGeneration;
 
@@ -363,7 +364,7 @@ internal sealed class EffectGenerator : IAssetGenerator
                 var passName = kvp.Key;
                 var registerMap = kvp.Value;
 
-                sb.AppendLine($"{indent}        [\"{passName}\"] = new()");
+                sb.AppendLine($"{indent}        [{SymbolDisplay.FormatLiteral(passName, true)}] = new()");
                 sb.AppendLine($"{indent}        {{");
 
                 foreach (var kvp2 in registerMap)
@@ -497,16 +498,41 @@ internal sealed class EffectGenerator : IAssetGenerator
         sb.AppendLine($"{indent}private static readonly System.Lazy<ReLogic.Content.Asset<{type}>> {lazy} = new(() => Terraria.ModLoader.ModContent.Request<{type}>(KEY, ReLogic.Content.AssetRequestMode.ImmediateLoad));");
         sb.AppendLine();
 
-        if (effect.Techniques.Any(technique => technique.Passes.Length > 0))
+        var passNames = effect.Techniques.SelectMany(t => t.Passes)
+                              .Select(p => p.Name ?? string.Empty).Distinct().ToArray();
+        if (passNames.Length > 0)
         {
-            AppendAssetApply(sb, indent, asset.Name, lazy, arguments, flags, usedNames);
+            var passType = ReserveName("Passes", usedNames);
+            var members = new HashSet<string> { passType };
+            var namedPasses = passNames.Where(name => name.Length > 0).Select(name =>
+            {
+                var identifier = SyntaxFacts.IsValidIdentifier(name) ? name : NameSanitizer.ToValidIdentifier(name);
+                return (Name: name, Member: ReserveName(identifier, members));
+            }).ToArray();
+            var nameProperty = ReserveName("Name", members);
+
+            sb.AppendLine($"{indent}public sealed class {passType}");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    internal string {nameProperty} {{ get; }}");
+            sb.AppendLine($"{indent}    private {passType}(string name) => {nameProperty} = name;");
+            foreach (var (name, member) in namedPasses)
+            {
+                sb.AppendLine($"{indent}    public static {passType} @{member} {{ get; }} = new({SymbolDisplay.FormatLiteral(name, true)});");
+            }
+            sb.AppendLine($"{indent}}}");
+            sb.AppendLine();
+
+            AppendAssetApply(sb, indent, asset.Name, lazy, arguments, flags, usedNames, passType, nameProperty);
         }
 
-        foreach (var passes in effect.Techniques.SelectMany(x => x.Passes))
+        var factoryNames = new HashSet<string> { NameSanitizer.ToValidIdentifier(asset.Name) };
+        foreach (var name in passNames)
         {
-            sb.AppendLine($"{indent}public static WrapperShaderData<Parameters> Create{passes.Name}()");
+            var factory = "Create" + name;
+            factory = ReserveName(SyntaxFacts.IsValidIdentifier(factory) ? factory : NameSanitizer.ToValidIdentifier(factory), factoryNames);
+            sb.AppendLine($"{indent}public static WrapperShaderData<Parameters> {factory}()");
             sb.AppendLine($"{indent}{{");
-            sb.AppendLine($"{indent}    return new WrapperShaderData<Parameters>(Asset, \"{passes.Name}\");");
+            sb.AppendLine($"{indent}    return new WrapperShaderData<Parameters>(Asset, {SymbolDisplay.FormatLiteral(name, true)});");
             sb.AppendLine($"{indent}}}");
         }
 
@@ -520,7 +546,9 @@ internal sealed class EffectGenerator : IAssetGenerator
         string lazy,
         List<(string Name, string Type)> arguments,
         Dictionary<string, string> flags,
-        HashSet<string> usedNames
+        HashSet<string> usedNames,
+        string passType,
+        string nameProperty
     )
     {
         var values = ReserveName("applyParameters", usedNames);
@@ -530,20 +558,20 @@ internal sealed class EffectGenerator : IAssetGenerator
         var method = NameSanitizer.ToValidIdentifier(assetName) == "Apply" ? "ApplyFirstPass" : "Apply";
         if (arguments.Count > 0)
         {
-            AppendInitializerApply(sb, indent, method, passName, arguments, usedNames);
+            AppendInitializerApply(sb, indent, method, passName, passType, arguments, usedNames);
         }
 
         sb.AppendLine($"{indent}private static readonly Parameters {values} = new();");
         sb.AppendLine();
         var signature = string.Join(", ", arguments
             .Select(a => $"{a.Type.TrimEnd('?')}? @{a.Name} = null")
-            .Append($"string? {passName} = null"));
+            .Append($"{passType}? {passName} = null"));
         sb.AppendLine($"{indent}public static void {method}({signature})");
         sb.AppendLine($"{indent}{{");
         sb.AppendLine($"{indent}    var {shader} = {lazy}.Value.Value;");
         sb.AppendLine($"{indent}    var {pass} = {passName} is null");
         sb.AppendLine($"{indent}        ? {shader}.CurrentTechnique.Passes[0]");
-        sb.AppendLine($"{indent}        : {shader}.CurrentTechnique.Passes[{passName}] ?? throw new global::System.ArgumentException($\"Unknown shader pass '{{{passName}}}'.\", nameof({passName}));");
+        sb.AppendLine($"{indent}        : {shader}.CurrentTechnique.Passes[{passName}.{nameProperty}] ?? throw new global::System.ArgumentException($\"The current technique has no pass named '{{{passName}.{nameProperty}}}'.\", nameof({passName}));");
 
         foreach (var (name, paramType) in arguments)
         {
@@ -566,6 +594,7 @@ internal sealed class EffectGenerator : IAssetGenerator
         string indent,
         string method,
         string passName,
+        string passType,
         List<(string Name, string Type)> arguments,
         HashSet<string> usedNames
     )
@@ -587,7 +616,7 @@ internal sealed class EffectGenerator : IAssetGenerator
             sb.AppendLine($"{indent}    public {optionType.TrimEnd('?')}? @{name} {{ get; init; }}");
             forwarded.Add($"@{name}: {options}.@{name}{unwrap}");
         }
-        sb.AppendLine($"{indent}    public string? {passProperty} {{ get; init; }}");
+        sb.AppendLine($"{indent}    public {passType}? {passProperty} {{ get; init; }}");
         sb.AppendLine($"{indent}}}");
         sb.AppendLine();
 
