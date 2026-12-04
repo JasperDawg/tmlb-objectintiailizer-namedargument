@@ -54,21 +54,27 @@ public abstract class AssetReferencesGenerator : IIncrementalGenerator
                 : throw new InvalidOperationException("Cannot generate asset references for compilation without project directory")
         );
 
-        var assets = rootNamespaceProvider.Combine(
+        context.RegisterSourceOutput(
+            rootNamespaceProvider.Combine(
                 assemblyNameProvider.Combine(
                     filesProvider.Collect().Combine(
                         projectDirProvider
                     )
                 )
-            ).Select((tuple, token) =>
+            ),
+            (ctx, tuple) =>
             {
                 var (rootNamespace, (assemblyName, (files, projectDir))) = tuple;
-                var generators = Generators;
-                var root = CreateAssetTree(generators, files, projectDir, token);
-                return GenerateAssetFile(generators, rootNamespace, assemblyName, root, token);
-            });
 
-        AssetGroups.Register(context, assets);
+                var generators = Generators;
+                var root = CreateAssetTree(generators, files, projectDir, ctx.CancellationToken);
+
+                ctx.AddSource(
+                    "AssetReferences.g.cs",
+                    GenerateAssetFile(generators, rootNamespace, assemblyName, root, ctx.CancellationToken)
+                );
+            }
+        );
 
         return;
 
@@ -157,7 +163,7 @@ public abstract class AssetReferencesGenerator : IIncrementalGenerator
         }
     }
 
-    private static AssetReferenceSource GenerateAssetFile(
+    private static string GenerateAssetFile(
         IAssetGenerator[] generators,
         string rootNamespace,
         string assemblyName,
@@ -165,9 +171,7 @@ public abstract class AssetReferencesGenerator : IIncrementalGenerator
         CancellationToken token
     )
     {
-        var directories = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
-        var rootType = $"global::{rootNamespace}.Core.AssetReferences";
-        var source =
+        return
             $$"""
               #nullable enable
               #pragma warning disable CS8981
@@ -185,15 +189,14 @@ public abstract class AssetReferencesGenerator : IIncrementalGenerator
               // ReSharper disable InconsistentNaming
               internal static partial class AssetReferences
               {
-              {{GenerateTextFromPathNode(root, rootType)}}
+              {{GenerateTextFromPathNode(assemblyName, root, token)}}
               }
               """;
 
-        return new AssetReferenceSource(source, directories.ToImmutable());
-
-        string GenerateTextFromPathNode(
+        static string GenerateTextFromPathNode(
+            string assemblyName,
             PathNode root,
-            string qualifiedName,
+            CancellationToken token,
             int depth = 0,
             IReadOnlyList<string>? pathSegments = null,
             IReadOnlyList<string>? ancestors = null
@@ -212,7 +215,6 @@ public abstract class AssetReferencesGenerator : IIncrementalGenerator
                 ? "AssetReferences"
                 : NameSanitizer.MakeUniqueIdentifier(root.Name, pathSegments, usedNames, ancestors);
 
-            directories.Add(qualifiedName);
             if (depth != 0)
             {
                 sb.AppendLine($"{indent}[global::System.Runtime.CompilerServices.CompilerGeneratedAttribute]");
@@ -306,8 +308,9 @@ public abstract class AssetReferencesGenerator : IIncrementalGenerator
 
                 sb.AppendLine(
                     GenerateTextFromPathNode(
+                        assemblyName,
                         node,
-                        $"{qualifiedName}.{NameSanitizer.ToValidIdentifier(node.Name)}",
+                        token,
                         depth + 1,
                         newPathSegments,
                         newAncestors

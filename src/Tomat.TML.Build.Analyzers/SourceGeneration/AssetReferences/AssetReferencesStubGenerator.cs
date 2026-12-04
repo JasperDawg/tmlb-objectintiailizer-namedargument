@@ -9,24 +9,6 @@ public sealed class AssetReferencesStubGenerator : IIncrementalGenerator
         IncrementalGeneratorInitializationContext context
     )
     {
-        context.RegisterPostInitializationOutput(static ctx => ctx.AddSource(
-            "AssetGroupAttribute.g.cs",
-            """
-            global using global::Tomat.TML.Build;
-
-            namespace Tomat.TML.Build;
-
-            [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
-            internal sealed class AssetGroupAttribute : global::System.Attribute
-            {
-                public AssetGroupAttribute(global::System.Type directory) { }
-            }
-
-            [global::System.AttributeUsage(global::System.AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
-            internal sealed class AssetGroupReferenceAttribute : global::System.Attribute { }
-            """
-        ));
-
         var rootNamespaceProvider = AdditionalValueProviders.GetRootNamespaceOrAssemblyName(
             context.AnalyzerConfigOptionsProvider,
             context.CompilationProvider
